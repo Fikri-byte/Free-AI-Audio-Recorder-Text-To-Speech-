@@ -9,3 +9,12 @@ Dashboard text-to-speech berbasis Gemini TTS. Jalan langsung di browser, tanpa l
 4. Klik **Hasilkan Suara**, lalu unduh hasilnya sebagai file WAV.
 
 API Key hanya disimpan sementara di tab browser dan tidak ikut tersimpan di repo ini.
+
+## Deteksi tokoh cerita
+Saat file `.md` / `.txt` diunggah, dashboard otomatis menghitung jumlah tokoh dalam cerita. Tombol **Deteksi Tokoh** melakukan hal yang sama untuk naskah yang diketik langsung. Deteksi berjalan di browser, tanpa API, dan mengenali:
+- label dialog gaya naskah: `Budi: ...`, `SITI (marah): ...`
+- atribusi dialog: `"...," kata Budi` / `Budi berkata, "..."`
+- sapaan + nama: `Pak Darto`, `Bu Sari`, `Kakek Hasan`
+- nama yang sering muncul dan melakukan aksi: `Bimo tersenyum`
+
+Hasil yang keliru bisa dibuang dengan tombol ×, dan tokoh yang terlewat bisa ditambahkan secara manual.

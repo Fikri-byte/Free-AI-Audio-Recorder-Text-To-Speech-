@@ -215,6 +215,10 @@
                                 <i data-lucide="upload" class="w-3.5 h-3.5"></i>
                                 <span>Sisipkan File .MD</span>
                             </button>
+                            <button type="button" onclick="runCharacterDetection(true)" class="flex items-center space-x-1.5 text-xs font-medium bg-purple-500/15 hover:bg-purple-500/25 border border-purple-500/40 text-purple-300 px-3 py-1.5 rounded-lg transition-colors cursor-pointer">
+                                <i data-lucide="users" class="w-3.5 h-3.5"></i>
+                                <span>Deteksi Tokoh</span>
+                            </button>
                             <button type="button" onclick="insertSampleText()" class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 py-1.5 rounded-lg transition-colors">
                                 Isi Contoh Teks
                             </button>
@@ -234,6 +238,34 @@
                             <input type="checkbox" id="strip-markdown-toggle" checked onchange="reprocessUploadedFile()" class="rounded border-slate-700 bg-slate-900 text-indigo-600 focus:ring-indigo-500">
                             <span>Bersihkan simbol Markdown (#, *, dll)</span>
                         </label>
+                    </div>
+
+                    <!-- Panel Tokoh Terdeteksi (Muncul otomatis saat file .md diunggah) -->
+                    <div id="characters-panel" class="hidden mb-3 p-3 bg-slate-950/90 border border-purple-500/30 rounded-xl text-xs space-y-2.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex items-center space-x-2">
+                                <i data-lucide="users" class="w-4 h-4 text-purple-400 shrink-0"></i>
+                                <span class="font-semibold text-slate-100"><span id="characters-count" class="text-purple-300">0</span> Tokoh Terdeteksi</span>
+                            </div>
+                            <div class="flex items-center gap-1.5">
+                                <button type="button" onclick="runCharacterDetection(true)" class="flex items-center space-x-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors" title="Deteksi ulang dari naskah">
+                                    <i data-lucide="refresh-cw" class="w-3 h-3"></i>
+                                    <span>Deteksi Ulang</span>
+                                </button>
+                                <button type="button" onclick="hideCharactersPanel()" class="p-1 rounded-lg text-slate-500 hover:text-white" title="Tutup">
+                                    <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                                </button>
+                            </div>
+                        </div>
+                        <div id="characters-list" class="flex flex-wrap gap-1.5"></div>
+                        <div class="flex items-center gap-1.5 pt-1">
+                            <input type="text" id="manual-character-input" placeholder="Tambah tokoh yang terlewat..." class="flex-grow min-w-0 bg-slate-900 border border-slate-700 focus:border-purple-500 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none" onkeydown="if(event.key==='Enter'){event.preventDefault();addManualCharacter();}">
+                            <button type="button" onclick="addManualCharacter()" class="shrink-0 flex items-center space-x-1 px-2.5 py-1.5 rounded-lg bg-purple-600/80 hover:bg-purple-500 text-white font-medium">
+                                <i data-lucide="plus" class="w-3 h-3"></i>
+                                <span>Tambah</span>
+                            </button>
+                        </div>
+                        <p class="text-[11px] text-slate-500 leading-snug">Dideteksi otomatis dari label dialog (mis. <code class="text-slate-400">Budi:</code>), atribusi dialog (<code class="text-slate-400">"...," kata Siti</code>), sapaan (<code class="text-slate-400">Pak Darto</code>), dan nama yang sering muncul. Klik × untuk membuang hasil yang keliru.</p>
                     </div>
 
                     <!-- Textarea Tanpa Batas (Mendukung Drag & Drop File .MD) -->
@@ -258,6 +290,8 @@
                             <span>•</span>
                             <span id="word-count">0 Kata</span>
                             <span>•</span>
+                            <span id="character-stat" class="hidden text-purple-300 font-medium">0 Tokoh</span>
+                            <span id="character-stat-sep" class="hidden">•</span>
                             <span class="text-indigo-400 font-medium">Tanpa Batas</span>
                         </div>
 
@@ -505,6 +539,9 @@
             lastRawFileContent = '';
             document.getElementById('md-options-bar').classList.add('hidden');
             document.getElementById('md-file-input').value = '';
+            ignoredCharacters.clear();
+            manualCharacters.clear();
+            hideCharactersPanel();
             updateTextStats();
         }
 
@@ -533,7 +570,11 @@
                 document.getElementById('md-options-bar').classList.remove('hidden');
                 
                 reprocessUploadedFile();
-                showToast(`File "${file.name}" berhasil dimuat!`, "success");
+                // Reset koreksi manual dari file sebelumnya, lalu deteksi tokoh otomatis
+                ignoredCharacters.clear();
+                manualCharacters.clear();
+                const found = runCharacterDetection(false);
+                showToast(`File "${file.name}" berhasil dimuat! ${found} tokoh terdeteksi.`, "success");
             };
             reader.onerror = function() {
                 showToast("Gagal membaca file naskah.", "error");
@@ -574,6 +615,268 @@
             narrativeInput.value = shouldStrip ? stripMarkdownSyntax(lastRawFileContent) : lastRawFileContent;
             updateTextStats();
         }
+
+        // ====== DETEKSI TOKOH DALAM CERITA ======
+        let detectedCharacters = [];          // [{ name, mentions, dialogs, sources:Set }]
+        const ignoredCharacters = new Set();  // nama (huruf kecil) yang dibuang pengguna
+        const manualCharacters = new Set();   // nama yang ditambahkan pengguna
+        let characterDetectTimer = null;
+
+        // Kata kerja ucapan untuk mengenali atribusi dialog ("...," kata Budi)
+        const SPEECH_VERBS = 'kata|katanya|ujar|ujarnya|ucap|ucapnya|tanya|tanyanya|seru|serunya|jawab|jawabnya|bisik|bisiknya|teriak|teriaknya|sahut|sahutnya|gumam|gumamnya|balas|balasnya|pekik|bentak|tukas|timpal|lanjut|lanjutnya|jelas|jelasnya|keluh|keluhnya|isak|desis|potong|protes|panggil|berkata|bertanya|menjawab|berteriak|berbisik|bergumam|menyahut|berseru|mengeluh|menjelaskan|menimpali|membalas|memanggil|said|asked|replied|shouted|whispered|answered|cried|yelled|muttered';
+
+        // Sapaan / gelar yang biasa mendahului nama tokoh
+        const HONORIFICS = 'Pak|Bu|Ibu|Bapak|Kak|Kakak|Mas|Mbak|Bang|Abang|Dik|Adik|Tuan|Nyonya|Nona|Paman|Bibi|Om|Tante|Nenek|Kakek|Eyang|Mbah|Raja|Ratu|Putri|Pangeran|Profesor|Prof|Dokter|Dr|Ustaz|Ustadz|Ustazah|Haji|Hajah|Mr|Mrs|Ms|Miss|Sir|Lady|Lord|King|Queen|Prince|Princess';
+
+        // Kata berhuruf kapital yang bukan nama tokoh
+        const NON_CHARACTER_WORDS = new Set(`
+            aku saya kamu engkau kau anda dia ia beliau kami kita mereka kalian
+            ini itu sini sana situ yang dan atau tetapi tapi namun lalu kemudian setelah sebelum ketika saat sejak sampai hingga
+            jika kalau bila apabila karena sebab maka agar supaya meski walau walaupun meskipun seperti bagai bagaikan
+            di ke dari pada dalam untuk bagi dengan tanpa oleh tentang antara atas bawah depan belakang
+            apa siapa mengapa kenapa bagaimana dimana kapan berapa mana
+            ya tidak bukan belum sudah telah akan sedang masih juga pun hanya cuma sangat amat terlalu paling lebih
+            semua setiap tiap beberapa banyak sedikit seorang sebuah satu dua tiga empat lima pertama terakhir
+            tiba tiba-tiba akhirnya awalnya mungkin tentu pasti hari pagi siang sore malam besok kemarin sekarang nanti
+            oh ah eh hmm wah aduh astaga hai halo hei ayo mari baiklah baik terima kasih maaf tolong silakan selamat
+            senin selasa rabu kamis jumat sabtu minggu januari februari maret april mei juni juli agustus september oktober november desember
+            tuhan allah god indonesia jakarta bab babak bagian adegan judul catatan chapter scene part prolog epilog sinopsis
+            lokasi tempat waktu setting latar genre tema penulis narasi naskah cerita tamat selesai end the a an and but then
+            i you he she it we they my his her their this that what when where why how yes no
+        `.trim().split(/\s+/));
+
+        // Label yang memakai format "Label:" tetapi bukan tokoh
+        const NON_CHARACTER_LABELS = new Set(['bab', 'babak', 'bagian', 'adegan', 'judul', 'catatan', 'chapter', 'scene', 'part', 'prolog', 'epilog', 'sinopsis', 'lokasi', 'tempat', 'waktu', 'setting', 'latar', 'genre', 'tema', 'penulis', 'note', 'notes', 'tips', 'catatan penulis', 'interior', 'eksterior', 'int', 'ext', 'cut to', 'fade in', 'fade out', 'transisi', 'durasi', 'karakter', 'tokoh', 'pemeran', 'daftar tokoh', 'keterangan', 'deskripsi', 'sumber', 'referensi', 'http', 'https']);
+
+        function escapeHtml(str) {
+            return String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        function escapeRegex(str) {
+            return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        }
+
+        // "BUDI" -> "Budi", "pak darto" -> "Pak Darto"
+        function normalizeName(name) {
+            return name.trim().replace(/\s+/g, ' ').split(' ').map(w => {
+                if (w === w.toUpperCase() && w.length > 1) w = w.toLowerCase();
+                return w.charAt(0).toUpperCase() + w.slice(1);
+            }).join(' ').replace(/\.$/, '');
+        }
+
+        function isLikelyName(name) {
+            const words = name.toLowerCase().split(/\s+/);
+            if (!name || name.length < 2 || name.length > 40) return false;
+            if (/\d/.test(name)) return false;
+            // Semua kata dalam nama tidak boleh berupa kata umum (kecuali sapaan)
+            const honorificSet = new Set(HONORIFICS.toLowerCase().split('|'));
+            const core = words.filter(w => !honorificSet.has(w.replace(/\.$/, '')));
+            if (core.length === 0) return false;
+            return !core.every(w => NON_CHARACTER_WORDS.has(w));
+        }
+
+        function countMentions(text, name) {
+            const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(name)}(?![\\p{L}\\p{N}])`, 'gu');
+            return (text.match(re) || []).length;
+        }
+
+        // Inti deteksi: mengembalikan daftar tokoh dari teks naskah (mentah atau sudah dibersihkan)
+        function detectCharacters(rawText) {
+            const candidates = new Map(); // key huruf kecil -> { name, dialogs, sources:Set, strong:boolean }
+            const NAME = "\\p{Lu}[\\p{L}'’\\-]*";
+            const addCandidate = (name, source, isDialog, strong) => {
+                name = normalizeName(name);
+                if (!isLikelyName(name)) return;
+                const key = name.toLowerCase();
+                if (!candidates.has(key)) candidates.set(key, { name, dialogs: 0, sources: new Set(), strong: false });
+                const c = candidates.get(key);
+                c.sources.add(source);
+                if (isDialog) c.dialogs++;
+                if (strong) c.strong = true;
+            };
+
+            // Bersihkan elemen Markdown yang mengganggu
+            const text = rawText
+                .replace(/```[\s\S]*?```/g, ' ')
+                .replace(/`[^`]*`/g, ' ')
+                .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+                .replace(/(\*\*|__|\*|~~)/g, '')
+                .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+                .replace(/^\s*>\s?/gm, '')
+                .replace(/[“”«»„]/g, '"')
+                .replace(/[‘’]/g, "'");
+
+            // 1) Format naskah/skrip: "Budi: ...", "- BUDI (marah): ...", "[Siti]: ..."
+            const labelRe = new RegExp(`^[ \\t]*(?:[-+•][ \\t]+)?\\[?(${NAME}(?:[ \\t]+${NAME}){0,2})\\]?[ \\t]*(?:\\([^)\\n]*\\))?[ \\t]*[:：][ \\t]*(\\S.*)?$`, 'gmu');
+            let m;
+            while ((m = labelRe.exec(text)) !== null) {
+                const label = normalizeName(m[1]);
+                if (NON_CHARACTER_LABELS.has(label.toLowerCase())) continue;
+                if (!m[2]) continue; // label tanpa isi dialog, mis. "Daftar Tokoh:"
+                addCandidate(label, 'dialog', true, true);
+            }
+
+            // 2) Atribusi setelah kutipan: "...," kata Budi / "...?" tanya Pak Darto
+            const afterQuoteRe = new RegExp(`"\\s*[,.!?…-]*\\s*(?:${SPEECH_VERBS})\\s+((?:(?:${HONORIFICS})\\.?\\s+)?${NAME}(?:\\s+${NAME})?)`, 'gu');
+            while ((m = afterQuoteRe.exec(text)) !== null) addCandidate(m[1], 'dialog', true, true);
+
+            // 3) Atribusi sebelum kutipan: Budi berkata, "..." / Siti bertanya: "..."
+            const beforeQuoteRe = new RegExp(`((?:(?:${HONORIFICS})\\.?\\s+)?${NAME}(?:\\s+${NAME})?)\\s+(?:${SPEECH_VERBS})(?:\\s+\\p{Ll}+){0,3}\\s*[,:]?\\s*"`, 'gu');
+            while ((m = beforeQuoteRe.exec(text)) !== null) addCandidate(m[1], 'dialog', true, true);
+
+            // 4) Sapaan + nama: Pak Darto, Bu Sari, Kakek Hasan, Putri Ayu
+            const honorificRe = new RegExp(`(?<![\\p{L}])((?:${HONORIFICS})\\.?\\s+${NAME})`, 'gu');
+            while ((m = honorificRe.exec(text)) !== null) addCandidate(m[1], 'sapaan', false, true);
+
+            // 5) Nama yang sering muncul di tengah kalimat & melakukan aksi (Budi berlari, Siti menangis)
+            const capRe = new RegExp(`(?<![\\p{L}\\p{N}])(\\p{Lu}\\p{Ll}[\\p{L}'\\-]*)`, 'gu');
+            const stats = new Map(); // key -> { name, midSentence, total }
+            while ((m = capRe.exec(text)) !== null) {
+                const word = m[1];
+                const key = word.toLowerCase();
+                if (NON_CHARACTER_WORDS.has(key)) continue;
+                const before = text.slice(Math.max(0, m.index - 6), m.index);
+                const isSentenceStart = m.index === 0 || /(?:[.!?…:;\n]["')\]]*\s*|\n\s*[-+•]?\s*|"\s*)$/.test(before);
+                if (!stats.has(key)) stats.set(key, { name: word, midSentence: 0, total: 0 });
+                const s = stats.get(key);
+                s.total++;
+                if (!isSentenceStart) s.midSentence++;
+            }
+            const actionRe = new RegExp(`(?<![\\p{L}])(\\p{Lu}\\p{Ll}[\\p{L}'\\-]*)\\s+(?:(?:pun|lalu|langsung|segera|hanya|masih|sudah|tidak|tak|akhirnya|kembali)\\s+)?(?:me|mem|men|meng|meny|ber|be|ter|tersenyum|tertawa|menangis|pergi|datang|duduk|berdiri|pulang|lari|diam|ingin|mau|bisa|harus|sedang|merasa)\\p{Ll}*`, 'gu');
+            const actions = new Map();
+            while ((m = actionRe.exec(text)) !== null) {
+                const key = m[1].toLowerCase();
+                actions.set(key, (actions.get(key) || 0) + 1);
+            }
+            stats.forEach((s, key) => {
+                if (candidates.has(key)) return;
+                const act = actions.get(key) || 0;
+                // Harus muncul di tengah kalimat (bukan sekadar awal kalimat), cukup sering, dan pernah melakukan aksi
+                if (s.midSentence >= 1 && s.total >= 2 && act >= 1) addCandidate(s.name, 'aksi', false, false);
+            });
+
+            // Gabungkan "Darto" ke "Pak Darto" bila hanya ada satu bentuk sapaan untuk nama itu
+            const honorificLower = new Set(HONORIFICS.toLowerCase().split('|'));
+            const keys = [...candidates.keys()];
+            keys.forEach(key => {
+                const words = key.split(' ');
+                if (words.length < 2 || !honorificLower.has(words[0].replace(/\.$/, ''))) return;
+                const bare = words.slice(1).join(' ');
+                const siblings = keys.filter(k => k !== key && k.split(' ').slice(1).join(' ') === bare && honorificLower.has(k.split(' ')[0]));
+                if (siblings.length === 0 && candidates.has(bare)) {
+                    const target = candidates.get(key);
+                    const src = candidates.get(bare);
+                    target.dialogs += src.dialogs;
+                    src.sources.forEach(x => target.sources.add(x));
+                    target.aliases = [src.name];
+                    candidates.delete(bare);
+                }
+            });
+
+            // Hitung jumlah kemunculan & urutkan
+            const result = [];
+            candidates.forEach(c => {
+                let mentions = countMentions(text, c.name);
+                if (c.aliases) {
+                    // Kemunculan nama tanpa sapaan juga dihitung
+                    const bareCount = countMentions(text, c.aliases[0]);
+                    mentions = Math.max(mentions, bareCount);
+                }
+                result.push({ name: c.name, mentions: Math.max(mentions, 1), dialogs: c.dialogs, sources: c.sources, strong: c.strong });
+            });
+            result.sort((a, b) => (b.dialogs - a.dialogs) || (b.mentions - a.mentions) || a.name.localeCompare(b.name));
+            return result;
+        }
+
+        // Jalankan deteksi & tampilkan panel. Mengembalikan jumlah tokoh.
+        function runCharacterDetection(fromButton) {
+            const text = narrativeInput.value;
+            if (!text.trim()) {
+                if (fromButton) showToast("Naskah masih kosong. Unggah file .md atau ketik cerita terlebih dahulu.", "error");
+                return 0;
+            }
+
+            const found = detectCharacters(text).filter(c => !ignoredCharacters.has(c.name.toLowerCase()));
+            manualCharacters.forEach(name => {
+                if (!found.some(c => c.name.toLowerCase() === name.toLowerCase())) {
+                    found.push({ name, mentions: countMentions(text, name), dialogs: 0, sources: new Set(['manual']), strong: true });
+                }
+            });
+            detectedCharacters = found;
+            renderCharacters();
+            document.getElementById('characters-panel').classList.remove('hidden');
+            if (fromButton) {
+                showToast(found.length ? `${found.length} tokoh terdeteksi dalam cerita.` : "Tidak ada tokoh yang terdeteksi. Anda bisa menambahkannya secara manual.", found.length ? "success" : "info");
+            }
+            return found.length;
+        }
+
+        function renderCharacters() {
+            const list = document.getElementById('characters-list');
+            const count = detectedCharacters.length;
+            document.getElementById('characters-count').textContent = count;
+            document.getElementById('character-stat').textContent = `${count} Tokoh`;
+            document.getElementById('character-stat').classList.remove('hidden');
+            document.getElementById('character-stat-sep').classList.remove('hidden');
+
+            if (count === 0) {
+                list.innerHTML = '<p class="text-slate-500 py-1">Belum ada tokoh yang terdeteksi.</p>';
+                return;
+            }
+            const sourceLabel = { dialog: 'berdialog', sapaan: 'sapaan', aksi: 'sering disebut', manual: 'manual' };
+            list.innerHTML = detectedCharacters.map((c, i) => {
+                const tags = [...c.sources].map(s => sourceLabel[s] || s).join(', ');
+                const detail = `${c.mentions}× disebut` + (c.dialogs ? ` • ${c.dialogs} dialog` : '') + ` • ${tags}`;
+                const tone = c.strong ? 'border-purple-500/40 bg-purple-500/10 text-purple-100' : 'border-slate-700 bg-slate-900 text-slate-300';
+                return `
+                    <span class="group inline-flex items-center gap-1.5 pl-2.5 pr-1 py-1 rounded-full border ${tone}" title="${escapeHtml(detail)}">
+                        <span class="font-semibold">${escapeHtml(c.name)}</span>
+                        <span class="text-[10px] px-1.5 rounded-full bg-slate-800/80 text-slate-400">${c.mentions}×${c.dialogs ? ` · 💬${c.dialogs}` : ''}</span>
+                        <button type="button" onclick="removeCharacter(${i})" class="p-0.5 rounded-full text-slate-500 hover:text-rose-300 hover:bg-rose-500/20" title="Bukan tokoh, hapus">
+                            <i data-lucide="x" class="w-3 h-3"></i>
+                        </button>
+                    </span>`;
+            }).join('');
+            lucide.createIcons();
+        }
+
+        function removeCharacter(index) {
+            const c = detectedCharacters[index];
+            if (!c) return;
+            ignoredCharacters.add(c.name.toLowerCase());
+            manualCharacters.delete(c.name);
+            detectedCharacters.splice(index, 1);
+            renderCharacters();
+        }
+
+        function addManualCharacter() {
+            const input = document.getElementById('manual-character-input');
+            const name = normalizeName(input.value);
+            if (!name) return;
+            if (detectedCharacters.some(c => c.name.toLowerCase() === name.toLowerCase())) {
+                showToast(`"${name}" sudah ada dalam daftar tokoh.`, "info");
+                return;
+            }
+            ignoredCharacters.delete(name.toLowerCase());
+            manualCharacters.add(name);
+            detectedCharacters.push({ name, mentions: countMentions(narrativeInput.value, name), dialogs: 0, sources: new Set(['manual']), strong: true });
+            input.value = '';
+            renderCharacters();
+        }
+
+        function hideCharactersPanel() {
+            document.getElementById('characters-panel').classList.add('hidden');
+            document.getElementById('character-stat').classList.add('hidden');
+            document.getElementById('character-stat-sep').classList.add('hidden');
+            detectedCharacters = [];
+        }
+
+        // Perbarui daftar tokoh otomatis saat naskah diedit (hanya jika panel sedang tampil)
+        narrativeInput.addEventListener('input', () => {
+            if (document.getElementById('characters-panel').classList.contains('hidden')) return;
+            clearTimeout(characterDetectTimer);
+            characterDetectTimer = setTimeout(() => runCharacterDetection(false), 900);
+        });
 
         // Dukungan Drag & Drop pada Kolom Naskah
         const dropZone = document.getElementById('drop-zone');
@@ -622,7 +925,7 @@
             toast.className = `pointer-events-auto flex items-center space-x-3 px-4 py-3 rounded-xl border shadow-2xl backdrop-blur-md transition-all duration-300 transform translate-y-2 opacity-0 ${colors[type]}`;
             toast.innerHTML = `
                 <i data-lucide="${icons[type]}" class="w-5 h-5 shrink-0"></i>
-                <span class="text-sm font-medium">${message}</span>
+                <span class="text-sm font-medium">${escapeHtml(message)}</span>
             `;
 
             container.appendChild(toast);
