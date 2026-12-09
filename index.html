@@ -315,6 +315,10 @@
         // Inisialisasi Ikon Lucide
         lucide.createIcons();
 
+        // ====== URL SERVER PERANTARA (Cloudflare Worker) ======
+        // Tempel URL worker kamu di sini, contoh: "https://studio-suara-ai.namakamu.workers.dev"
+        const PROXY_URL = "https://studio-suara-ai.fikripriardani07.workers.dev";
+
         // Daftar Karakter Suara (Dikelompokkan berdasarkan Gender untuk UI yang intuitif)
         const VOICE_PROFILES = {
             female: [
@@ -353,6 +357,11 @@
 
         // Render Pilihan Suara Awal
         renderVoiceCards();
+
+        // Jika server perantara aktif, API Key pribadi jadi opsional
+        if (PROXY_URL) {
+            document.getElementById('api-status-text').textContent = "API Key (opsional)";
+        }
 
         // Fungsi Modal API Key Mandiri
         function toggleApiModal() {
@@ -552,9 +561,13 @@
         }
 
         // Pemanggilan API Gemini TTS dengan Exponential Backoff
+        // Jika pengguna mengisi API Key sendiri -> langsung ke Google.
+        // Jika tidak -> lewat server perantara (PROXY_URL) yang menyimpan key secara rahasia.
         async function fetchTTSWithRetry(payload, maxRetries = 4) {
-            const apiKey = userApiKey || ""; // Menggunakan API Key mandiri jika diisi, atau bawaan environment
-            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`;
+            const useProxy = !userApiKey && PROXY_URL;
+            const apiUrl = useProxy
+                ? PROXY_URL
+                : `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${userApiKey}`;
 
             let delay = 1000;
             for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -567,7 +580,10 @@
 
                     if (!response.ok) {
                         const errData = await response.json().catch(() => ({}));
-                        if (response.status === 400 || response.status === 403) {
+                        if (useProxy && response.status !== 429 && response.status < 500) {
+                            throw new Error("API Key: " + (errData.error?.message || `Server menolak permintaan (HTTP ${response.status})`));
+                        }
+                        if (!useProxy && (response.status === 400 || response.status === 403)) {
                             throw new Error("API Key belum diatur atau tidak valid. Klik tombol 'Atur API Key' di pojok kanan atas.");
                         }
                         throw new Error(errData.error?.message || `HTTP Error ${response.status}`);
