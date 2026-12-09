@@ -207,7 +207,14 @@
                             <i data-lucide="file-text" class="w-5 h-5 text-indigo-400"></i>
                             <h2 class="font-semibold text-base text-slate-100">Naskah Narasi</h2>
                         </div>
-                        <div class="flex items-center space-x-2">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <!-- Input File Tersembunyi untuk .md dan .txt -->
+                            <input type="file" id="md-file-input" accept=".md,.markdown,.txt" class="hidden" onchange="handleFileUpload(event)">
+                            
+                            <button type="button" onclick="document.getElementById('md-file-input').click()" class="flex items-center space-x-1.5 text-xs font-medium bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-300 px-3 py-1.5 rounded-lg transition-colors cursor-pointer">
+                                <i data-lucide="upload" class="w-3.5 h-3.5"></i>
+                                <span>Sisipkan File .MD</span>
+                            </button>
                             <button type="button" onclick="insertSampleText()" class="text-xs bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 py-1.5 rounded-lg transition-colors">
                                 Isi Contoh Teks
                             </button>
@@ -217,13 +224,31 @@
                         </div>
                     </div>
 
-                    <!-- Textarea Tanpa Batas (No maxlength) -->
-                    <div class="relative flex-grow flex flex-col">
+                    <!-- Opsi Pembersihan Format Markdown (Muncul saat file .md diunggah) -->
+                    <div id="md-options-bar" class="hidden mb-3 px-3 py-2 bg-slate-950/90 border border-slate-800 rounded-xl flex items-center justify-between text-xs">
+                        <div class="flex items-center space-x-2 text-slate-300 truncate">
+                            <i data-lucide="file-check" class="w-4 h-4 text-emerald-400 shrink-0"></i>
+                            <span id="uploaded-filename" class="truncate font-medium">naskah.md</span>
+                        </div>
+                        <label class="flex items-center space-x-2 cursor-pointer shrink-0 ml-2 text-slate-400 hover:text-slate-200">
+                            <input type="checkbox" id="strip-markdown-toggle" checked onchange="reprocessUploadedFile()" class="rounded border-slate-700 bg-slate-900 text-indigo-600 focus:ring-indigo-500">
+                            <span>Bersihkan simbol Markdown (#, *, dll)</span>
+                        </label>
+                    </div>
+
+                    <!-- Textarea Tanpa Batas (Mendukung Drag & Drop File .MD) -->
+                    <div id="drop-zone" class="relative flex-grow flex flex-col rounded-xl transition-all">
                         <textarea 
                             id="narrative-input" 
-                            placeholder="Ketik atau tempel naskah panjang Anda di sini tanpa batas karakter...&#10;&#10;Tips: Gunakan tanda baca seperti koma (,) untuk jeda singkat, titik (.) untuk jeda penuh, dan tanda seru (!) atau tanda tanya (?) untuk intonasi yang lebih hidup."
+                            placeholder="Ketik, tempel naskah panjang, atau seret & lepas (drag & drop) file .md / .txt ke area ini...&#10;&#10;Tips: Gunakan tanda baca seperti koma (,) untuk jeda singkat, titik (.) untuk jeda penuh, dan tanda seru (!) atau tanda tanya (?) untuk intonasi yang lebih hidup."
                             class="w-full flex-grow min-h-[240px] sm:min-h-[280px] bg-slate-950/70 border border-slate-800 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 rounded-xl p-4 text-slate-100 placeholder-slate-500 text-base leading-relaxed resize-y outline-none transition-all"
                         ></textarea>
+                        
+                        <!-- Overlay saat file diseret ke atas textarea -->
+                        <div id="drop-overlay" class="hidden pointer-events-none absolute inset-0 bg-indigo-950/85 border-2 border-dashed border-indigo-400 rounded-xl flex flex-col items-center justify-center text-indigo-200 backdrop-blur-xs">
+                            <i data-lucide="file-up" class="w-10 h-10 mb-2 text-indigo-400 animate-bounce"></i>
+                            <p class="font-semibold text-sm">Lepaskan file .MD atau .TXT di sini</p>
+                        </div>
                     </div>
 
                     <!-- Footer Info Karakter & Tombol Generate -->
@@ -316,7 +341,6 @@
         lucide.createIcons();
 
         // ====== URL SERVER PERANTARA (Cloudflare Worker) ======
-        // Tempel URL worker kamu di sini, contoh: "https://studio-suara-ai.namakamu.workers.dev"
         const PROXY_URL = "https://studio-suara-ai.fikripriardani07.workers.dev";
 
         // Daftar Karakter Suara (Dikelompokkan berdasarkan Gender untuk UI yang intuitif)
@@ -342,12 +366,12 @@
         let currentAudioUrl = null;
         let userApiKey = ""; // Menyimpan API Key saat dijalankan secara mandiri
         let audioHistory = [];
+        let lastRawFileContent = ""; // Menyimpan isi mentah file .md terakhir
 
-        // Elemen DOM
+        // Referensi Elemen DOM
         const narrativeInput = document.getElementById('narrative-input');
         const charCountEl = document.getElementById('char-count');
         const wordCountEl = document.getElementById('word-count');
-        const voiceGridEl = document.getElementById('voice-grid');
         const audioPlayer = document.getElementById('audio-player');
         const downloadWavBtn = document.getElementById('download-wav-btn');
         const audioMetaInfo = document.getElementById('audio-meta-info');
@@ -355,114 +379,107 @@
         const generateBtn = document.getElementById('generate-btn');
         const generateBtnText = document.getElementById('generate-btn-text');
 
-        // Render Pilihan Suara Awal
-        renderVoiceCards();
-
-        // Jika server perantara aktif, API Key pribadi jadi opsional
-        if (PROXY_URL) {
-            document.getElementById('api-status-text').textContent = "API Key (opsional)";
-        }
-
-        // Fungsi Modal API Key Mandiri
+        // Pengaturan API Key Mandiri
         function toggleApiModal() {
             const modal = document.getElementById('api-modal');
             modal.classList.toggle('hidden');
+            if (!modal.classList.contains('hidden')) {
+                document.getElementById('custom-api-key').value = userApiKey;
+            }
         }
 
         function saveApiKey() {
-            const inputVal = document.getElementById('custom-api-key').value.trim();
-            userApiKey = inputVal;
+            const keyInput = document.getElementById('custom-api-key').value.trim();
+            userApiKey = keyInput;
             const statusText = document.getElementById('api-status-text');
             if (userApiKey) {
                 statusText.textContent = "API Key Aktif";
                 statusText.classList.add('text-emerald-400');
-                showToast("API Key berhasil disimpan untuk sesi dashboard ini!", "success");
+                showToast("API Key berhasil disimpan untuk sesi ini.", "success");
             } else {
                 statusText.textContent = "Atur API Key";
                 statusText.classList.remove('text-emerald-400');
-                showToast("API Key dikosongkan (menggunakan mode bawaan).", "info");
+                showToast("API Key dikosongkan (menggunakan bawaan).", "info");
             }
             toggleApiModal();
         }
 
-        // Event Listener Penghitung Karakter & Kata (Real-time tanpa batas)
-        narrativeInput.addEventListener('input', updateTextStats);
-
-        function updateTextStats() {
-            const text = narrativeInput.value;
-            const charLength = text.length;
-            const words = text.trim() === '' ? 0 : text.trim().split(/\s+/).length;
-            
-            charCountEl.textContent = `${charLength.toLocaleString('id-ID')} Karakter`;
-            wordCountEl.textContent = `${words.toLocaleString('id-ID')} Kata`;
-        }
-
-        // Fungsi Filter Gender (Pria / Wanita)
+        // Render Pilihan Suara Berdasarkan Gender
         function filterVoices(gender) {
             currentGender = gender;
             const btnFemale = document.getElementById('btn-gender-female');
             const btnMale = document.getElementById('btn-gender-male');
 
             if (gender === 'female') {
-                btnFemale.className = "flex items-center justify-center space-x-2 py-2 px-3 rounded-lg text-sm font-medium transition-all bg-indigo-600 text-white shadow";
-                btnMale.className = "flex items-center justify-center space-x-2 py-2 px-3 rounded-lg text-sm font-medium transition-all text-slate-400 hover:text-white";
+                btnFemale.className = "flex items-center justify-center space-x-2 py-2 px-3 rounded-lg text-sm font-medium transition-all bg-indigo-600 text-white shadow cursor-pointer";
+                btnMale.className = "flex items-center justify-center space-x-2 py-2 px-3 rounded-lg text-sm font-medium transition-all text-slate-400 hover:text-white cursor-pointer";
             } else {
-                btnMale.className = "flex items-center justify-center space-x-2 py-2 px-3 rounded-lg text-sm font-medium transition-all bg-indigo-600 text-white shadow";
-                btnFemale.className = "flex items-center justify-center space-x-2 py-2 px-3 rounded-lg text-sm font-medium transition-all text-slate-400 hover:text-white";
+                btnMale.className = "flex items-center justify-center space-x-2 py-2 px-3 rounded-lg text-sm font-medium transition-all bg-indigo-600 text-white shadow cursor-pointer";
+                btnFemale.className = "flex items-center justify-center space-x-2 py-2 px-3 rounded-lg text-sm font-medium transition-all text-slate-400 hover:text-white cursor-pointer";
             }
 
-            // Pilih suara pertama di kategori gender tersebut secara otomatis
-            selectedVoice = VOICE_PROFILES[gender][0].id;
-            renderVoiceCards();
-        }
+            const voices = VOICE_PROFILES[gender];
+            if (!voices.some(v => v.id === selectedVoice)) {
+                selectedVoice = voices[0].id;
+            }
 
-        // Render Kartu Karakter Suara
-        function renderVoiceCards() {
-            const voices = VOICE_PROFILES[currentGender];
-            voiceGridEl.innerHTML = '';
-
-            voices.forEach(voice => {
+            const grid = document.getElementById('voice-grid');
+            grid.innerHTML = voices.map(voice => {
                 const isSelected = voice.id === selectedVoice;
-                const card = document.createElement('button');
-                card.type = 'button';
-                card.onclick = () => {
-                    selectedVoice = voice.id;
-                    renderVoiceCards();
-                };
-
-                card.className = `text-left p-3 rounded-xl border transition-all flex flex-col justify-between ${
-                    isSelected 
-                    ? 'border-indigo-500 bg-indigo-500/15 shadow-sm shadow-indigo-500/10' 
-                    : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
-                }`;
-
-                card.innerHTML = `
-                    <div class="flex items-center justify-between w-full mb-1">
-                        <span class="font-semibold text-sm ${isSelected ? 'text-white' : 'text-slate-200'}">${voice.name}</span>
-                        <span class="text-[10px] px-2 py-0.5 rounded-full font-medium ${
-                            isSelected ? 'bg-indigo-500 text-white' : 'bg-slate-800 text-slate-400'
-                        }">${voice.badge}</span>
-                    </div>
-                    <span class="text-xs ${isSelected ? 'text-indigo-200' : 'text-slate-400'}">${voice.desc}</span>
+                return `
+                    <button type="button" onclick="selectVoice('${voice.id}')" class="text-left p-3 rounded-xl border transition-all cursor-pointer ${isSelected ? 'border-indigo-500 bg-indigo-500/15 text-white shadow-sm' : 'border-slate-800 bg-slate-950/60 hover:border-slate-700 text-slate-300'}">
+                        <div class="flex items-center justify-between mb-1">
+                            <span class="font-semibold text-sm">${voice.name}</span>
+                            <span class="text-[10px] px-2 py-0.5 rounded-full ${isSelected ? 'bg-indigo-500/30 text-indigo-200' : 'bg-slate-800 text-slate-400'}">${voice.badge}</span>
+                        </div>
+                        <p class="text-xs text-slate-400">${voice.desc}</p>
+                    </button>
                 `;
-                voiceGridEl.appendChild(card);
-            });
+            }).join('');
         }
 
-        // Event Listener Pilihan Emosi / Vibe
+        function selectVoice(voiceId) {
+            selectedVoice = voiceId;
+            filterVoices(currentGender);
+        }
+
+        // Event Listener Pilihan Emosi
         document.querySelectorAll('.emotion-btn').forEach(btn => {
             btn.addEventListener('click', () => {
                 document.querySelectorAll('.emotion-btn').forEach(b => {
-                    b.classList.remove('active', 'border-indigo-500', 'bg-indigo-500/15', 'text-white');
-                    b.classList.add('border-slate-800', 'bg-slate-950/60', 'text-slate-300');
+                    b.className = "emotion-btn flex flex-col items-center justify-center p-2.5 rounded-xl border border-slate-800 bg-slate-950/60 hover:border-slate-700 text-slate-300 transition-all cursor-pointer";
                 });
-                btn.classList.add('active', 'border-indigo-500', 'bg-indigo-500/15', 'text-white');
-                btn.classList.remove('border-slate-800', 'bg-slate-950/60', 'text-slate-300');
+                btn.className = "emotion-btn active flex flex-col items-center justify-center p-2.5 rounded-xl border border-indigo-500 bg-indigo-500/15 text-white transition-all cursor-pointer";
                 selectedEmotion = btn.getAttribute('data-emotion');
             });
         });
 
-        // Visualisasi Audio Saat Diputar
+        // Penghitung Karakter & Kata
+        function updateTextStats() {
+            const text = narrativeInput.value;
+            const charCount = text.length;
+            const words = text.trim().split(/\s+/).filter(w => w.length > 0);
+            charCountEl.textContent = `${charCount.toLocaleString('id-ID')} Karakter`;
+            wordCountEl.textContent = `${words.length.toLocaleString('id-ID')} Kata`;
+        }
+
+        narrativeInput.addEventListener('input', updateTextStats);
+
+        // Contoh Teks Berdasarkan Emosi
+        function insertSampleText() {
+            const samples = {
+                natural: "Selamat datang di Studio Suara AI. Anda dapat mengubah naskah panjang menjadi suara manusia yang jernih, ekspresif, dan siap diunduh dalam format WAV berkualitas tinggi.",
+                ceria: "Halo semuanya! Wah, hari ini benar-benar luar biasa cerah! Mari kita mulai petualangan baru dengan penuh semangat dan senyuman lebar!",
+                sedih: "Hujan turun perlahan membasahi jendela kamar... Mengingatkanku pada semua kenangan indah yang kini hanya tersisa dalam ingatan.",
+                puitis: "Di bawah cahaya rembulan yang perak, angin malam berbisik lembut menyampaikan rindu yang tak pernah sempat terucap oleh kata.",
+                tegas: "Perhatian kepada seluruh penumpang. Kereta api ekspres tujuan Jakarta akan segera diberangkatkan dari jalur satu. Harap periksa kembali barang bawaan Anda.",
+                bisik: "Sst... jangan berisik. Dengarkan baik-baik rahasia yang akan kuceritakan ini, karena tidak ada seorang pun yang boleh mengetahuinya."
+            };
+            narrativeInput.value = samples[selectedEmotion] || samples.natural;
+            updateTextStats();
+        }
+
+        // Animasi Visualizer Audio
         audioPlayer.addEventListener('play', () => {
             audioVisualizer.classList.remove('hidden');
             audioVisualizer.classList.add('flex');
@@ -476,25 +493,114 @@
             audioVisualizer.classList.remove('flex');
         });
 
-        // Fungsi Contoh Teks Berdasarkan Emosi
-        function insertSampleText() {
-            const samples = {
-                natural: "Selamat datang di Studio Suara AI. Teknologi ini memungkinkan Anda mengubah tulisan panjang menjadi suara manusia yang jernih dan alami dalam sekejap.",
-                ceria: "Halo semuanya! Apa kabar hari ini? Semoga harimu penuh dengan energi positif, tawa ceria, dan kejutan-kejutan menyenangkan di setiap langkahnya!",
-                sedih: "Hujan turun perlahan membasahi jendela kamar, membawa kembali kenangan lama yang perlahan memudar bersama waktu yang tak mungkin terulang lagi.",
-                puitis: "Di bawah langit senja yang merona jingga, angin berbisik lembut menyampaikan rindu pada cakrawala yang jauh di pelupuk mata.",
-                tegas: "Perhatian untuk seluruh penumpang. Kereta api ekspres tujuan Jakarta akan segera diberangkatkan dari jalur satu. Harap periksa kembali barang bawaan Anda.",
-                bisik: "Ssst... jangan berisik. Dengarkan baik-baik rahasia yang akan kuceritakan ini, pastikan tidak ada seorang pun di sekitar kita yang mendengarnya."
-            };
-            narrativeInput.value = samples[selectedEmotion] || samples.natural;
-            updateTextStats();
-            showToast("Contoh naskah berhasil dimuat!", "info");
+        // Inisialisasi Tampilan Awal
+        filterVoices('female');
+        updateTextStats();
+        if (PROXY_URL) {
+            document.getElementById('api-status-text').textContent = "API Key (opsional)";
         }
 
         function clearText() {
             narrativeInput.value = '';
+            lastRawFileContent = '';
+            document.getElementById('md-options-bar').classList.add('hidden');
+            document.getElementById('md-file-input').value = '';
             updateTextStats();
         }
+
+        // Fungsi Unggah & Pembacaan File .MD / .TXT
+        function handleFileUpload(event) {
+            const file = event.target.files[0];
+            if (file) {
+                processMarkdownFile(file);
+            }
+        }
+
+        function processMarkdownFile(file) {
+            const validExtensions = ['.md', '.markdown', '.txt'];
+            const fileNameLower = file.name.toLowerCase();
+            const isValid = validExtensions.some(ext => fileNameLower.endsWith(ext));
+
+            if (!isValid) {
+                showToast("Format file tidak didukung. Gunakan file .md atau .txt", "error");
+                return;
+            }
+
+            const reader = new FileReader();
+            reader.onload = function(e) {
+                lastRawFileContent = e.target.result;
+                document.getElementById('uploaded-filename').textContent = file.name;
+                document.getElementById('md-options-bar').classList.remove('hidden');
+                
+                reprocessUploadedFile();
+                showToast(`File "${file.name}" berhasil dimuat!`, "success");
+            };
+            reader.onerror = function() {
+                showToast("Gagal membaca file naskah.", "error");
+            };
+            reader.readAsText(file);
+        }
+
+        // Membersihkan sintaks Markdown agar dibaca alami oleh TTS
+        function stripMarkdownSyntax(mdText) {
+            return mdText
+                // Hapus blok kode ```...```
+                .replace(/```[\s\S]*?```/g, '')
+                // Hapus inline code `...`
+                .replace(/`([^`]+)`/g, '$1')
+                // Hapus gambar ![alt](url)
+                .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+                // Ubah tautan [teks](url) menjadi teks saja
+                .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+                // Hapus heading (#, ##, ###, dst)
+                .replace(/^#{1,6}\s+/gm, '')
+                // Hapus bold/italic (**teks**, *teks*, __teks__, _teks_)
+                .replace(/(\*\*|__)(.*?)\1/g, '$2')
+                .replace(/(\*|_)(.*?)\1/g, '$2')
+                // Hapus blockquote (>)
+                .replace(/^\s*>\s+/gm, '')
+                // Hapus bullet list (-, *, +) di awal baris
+                .replace(/^\s*[-*+]\s+/gm, '')
+                // Hapus garis pemisah horizontal (---, ***)
+                .replace(/^[-*_]{3,}\s*$/gm, '')
+                // Rapikan spasi/baris kosong berlebih
+                .replace(/\n{3,}/g, '\n\n')
+                .trim();
+        }
+
+        function reprocessUploadedFile() {
+            if (!lastRawFileContent) return;
+            const shouldStrip = document.getElementById('strip-markdown-toggle').checked;
+            narrativeInput.value = shouldStrip ? stripMarkdownSyntax(lastRawFileContent) : lastRawFileContent;
+            updateTextStats();
+        }
+
+        // Dukungan Drag & Drop pada Kolom Naskah
+        const dropZone = document.getElementById('drop-zone');
+        const dropOverlay = document.getElementById('drop-overlay');
+
+        ['dragenter', 'dragover'].forEach(eventName => {
+            dropZone.addEventListener(eventName, (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                dropOverlay.classList.remove('hidden');
+            });
+        });
+
+        ['dragleave', 'drop'].forEach(eventName => {
+            dropZone.addEventListener(eventName, (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                dropOverlay.classList.add('hidden');
+            });
+        });
+
+        dropZone.addEventListener('drop', (e) => {
+            const files = e.dataTransfer.files;
+            if (files && files.length > 0) {
+                processMarkdownFile(files[0]);
+            }
+        });
 
         // Fungsi Notifikasi Toast (Pengganti alert)
         function showToast(message, type = 'info') {
@@ -561,9 +667,8 @@
         }
 
         // Pemanggilan API Gemini TTS dengan Exponential Backoff
-        // Jika pengguna mengisi API Key sendiri -> langsung ke Google.
-        // Jika tidak -> lewat server perantara (PROXY_URL) yang menyimpan key secara rahasia.
         async function fetchTTSWithRetry(payload, maxRetries = 4) {
+            // Jika pengguna mengisi API Key sendiri -> langsung ke Google; jika tidak -> lewat server perantara
             const useProxy = !userApiKey && PROXY_URL;
             const apiUrl = useProxy
                 ? PROXY_URL
